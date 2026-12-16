@@ -315,24 +315,26 @@ class ConnectionStatus:
         self._lock = threading.Lock()
         self._clock = clock
         self._workers = {}
-        self._reply = None
+        self._replies = {}
 
     def observe(self, action, result, account=DEFAULT_ACCOUNT):
         with self._lock:
             self._workers[account] = int(self._clock())
             if action == "report" and result.get("state") == "completed" and result.get("replay") is False:
-                self._reply = self._workers[account]
+                self._replies[account] = self._workers[account]
 
-    def snapshot(self, transport, *, eligible=None):
+    def snapshot(self, transport, *, eligible=None, account=None):
         with self._lock:
-            last = max((at for account, at in self._workers.items()
-                        if eligible is None or account in eligible), default=None)
-            result = {"transport": transport, "worker_seen_at": last, "reply_seen_at": self._reply}
+            workers = {name: at for name, at in self._workers.items()
+                       if (account is None or name == account) and (eligible is None or name in eligible)}
+            reply = (max(self._replies.values(), default=None) if account is None
+                     else self._replies.get(account))
+            result = {"transport": transport, "worker_seen_at": max(workers.values(), default=None),
+                      "reply_seen_at": reply}
             if eligible is not None and transport == "connector":
                 now = int(self._clock())
                 result["ready_accounts"] = sorted(
-                    name for name, at in self._workers.items()
-                    if name in eligible and 0 <= now - at <= api_product.WORKER_FRESH_SECONDS)
+                    name for name, at in workers.items() if 0 <= now - at <= api_product.WORKER_FRESH_SECONDS)
             return result
 
 

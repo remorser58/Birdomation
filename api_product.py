@@ -92,18 +92,23 @@ def capabilities(db):
     }
 
 
-def readiness(db):
+def readiness(db, *, account=None):
     route = db.routes[MODEL]
     quota, accounts = db.dispatch_status(MODEL)
-    eligible = {name for name, account in accounts.items() if not account["paused"]}
+    if account is not None:
+        accounts = {account: accounts[account]}
+    paused = quota["paused"] or (accounts[account]["paused"] if account is not None else None)
+    eligible = {name for name, info in accounts.items() if not info["paused"]}
     observation = getattr(db, "_connection_status", None)
-    seen = observation.snapshot(route, eligible=eligible) if observation else {}
+    seen = observation.snapshot(route, eligible=eligible, account=account) if observation else {}
     reply_seen = seen.get("reply_seen_at")
     if is_device_transport(route):
         kind = route.partition(":")[0]
         profiles = {}
         runners = getattr(db, "device_runners", {})
         for name, runner in runners.items():
+            if name not in accounts:
+                continue
             status = runner.status()
             hold = quota["paused"] or accounts[name]["paused"]
             if hold:
@@ -111,20 +116,20 @@ def readiness(db):
             profiles[name] = status
         candidates = [s for name, s in profiles.items() if name in eligible]
         state = next((s for s in candidates if s["ready"]),
-                     candidates[0] if candidates else profiles.get(DEFAULT_ACCOUNT, {
+                     candidates[0] if candidates else profiles.get(account or DEFAULT_ACCOUNT, {
                          "ready": False, "code": "device_starting", "provider": MODEL, "transport": kind
                      })).copy()
         reply_seen = max((s["reply_seen_at"] for s in profiles.values() if s.get("reply_seen_at") is not None),
                          default=reply_seen)
         state["device_accounts"] = profiles
     else:
-        live = [] if quota["paused"] else seen.get("ready_accounts", [])
+        live = [] if paused else seen.get("ready_accounts", [])
         state = {"ready": bool(live), "code": "ready" if live else "connector_requires_worker",
                  "provider": MODEL, "transport": route, "ready_accounts": live}
     result = {"object": ALIAS + ".readiness", **state,
               "provider_live_verified": reply_seen is not None, "reply_seen_at": reply_seen}
-    if quota["paused"]:
-        result.update(ready=False, code=quota["paused"])
+    if paused:
+        result.update(ready=False, code=paused)
     if not result["ready"]:
         import server
         code = result["code"]

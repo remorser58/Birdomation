@@ -330,14 +330,13 @@ LEAD_TOOLS = lead_tools()
 
 def lead_call(db, name, args):
     """Run a bounded service read within the default Bird account on the server."""
-    from api_product import readiness
+    from api_product import DEFAULT_ACCOUNT, readiness
 
     if name == "bird_ready":
-        state = readiness(db)
-        if "device_accounts" in state:
-            state = {**state, **state["device_accounts"]["default"]}
+        state = readiness(db, account=DEFAULT_ACCOUNT)
         return {
-            k: state[k] for k in ("ready", "code", "transport", "provider_live_verified", "hint") if k in state
+            k: state[k] for k in ("ready", "code", "transport", "provider_live_verified", "reply_seen_at", "hint")
+            if k in state
         }
     service = name.removeprefix("bird_naver_")
     path = naver_proxy.ROOT + "/" + service

@@ -5,7 +5,7 @@ from datetime import date
 
 import booking
 import service_results
-from ledger import FINAL, MODELS, Problem, require, valid_text
+from ledger import DEFAULT_ACCOUNT, FINAL, MODELS, Problem, require, valid_text
 
 ROOT = '/v1/naver'
 # One registry defines the exposed operations, accepted fields and device request.
@@ -227,7 +227,7 @@ def execute(db, method, path, data, key, scope="owner", *, wait_seconds=None):
         task = {"model": MODELS[0], "prompt": prompt, "ttl_seconds": 600}
         if scope == "lead":
             require("account" not in data, "invalid_account")
-            task["account"] = "default"
+            task["account"] = DEFAULT_ACCOUNT
         elif "account" in data:
             task["account"] = data["account"]
         job, fresh = db.submit(
