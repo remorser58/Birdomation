@@ -13,6 +13,7 @@ import uuid
 
 import client
 import local_mcp
+import naver_proxy
 
 SHORT = "bird"
 CLI_NAME = "Birdomation"
@@ -361,6 +362,27 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("--json", action="store_true")
     ask.add_argument("-o", "--output", help="Write answer text to file.")
 
+    cmds.add_parser("services", help="List Bird services, actions and required fields as JSON.")
+    lookup = cmds.add_parser("service-get", help="Read the result of a service request without sending again.")
+    lookup.add_argument("service", choices=naver_proxy.SERVICES)
+    lookup.add_argument("id")
+    lookup.add_argument("--wait", type=int, default=0, help="Wait up to 25 seconds.")
+    for name in ("booking", "service"):
+        proxy = cmds.add_parser(name, help="네이버 예약 프록시" if name == "booking" else "버드 연결 서비스 프록시")
+        if name == "booking":
+            proxy.set_defaults(service="booking")
+            proxy.add_argument("action", choices=naver_proxy.SERVICES["booking"][1])
+            proxy.add_argument("place")
+        else:
+            proxy.add_argument("service", choices=[s for s in naver_proxy.SERVICES if s != "booking"])
+            proxy.add_argument("action", help="See bird services for actions and required arguments.")
+            proxy.add_argument("query", nargs="?", default=argparse.SUPPRESS)
+        options = ("booking_url",) if name == "booking" else ("checkout", "origin", "service_name")
+        for option in (*options, "date", "time", "account", "key"):
+            proxy.add_argument("--" + option.replace("_", "-"), default=argparse.SUPPRESS)
+        proxy.add_argument("--party-size", type=int, default=argparse.SUPPRESS)
+        proxy.add_argument("--wait", type=int, default=0, help="Wait up to 25 seconds. Default returns a receipt immediately.")
+
     repl = cmds.add_parser("repl", help="Start interactive REPL session.")
     repl.add_argument("--account")
     repl.add_argument("--role", choices=client.ROLES, default="worker")
@@ -438,6 +460,16 @@ def main(
             value = args.get(option)
             if value is not None and not value.strip():
                 raise CliUsageError(f"--{option} cannot be empty.")
+        if cmd in ("services", "service-get", "booking", "service"):
+            if cmd in ("booking", "service"):
+                suffix = args.pop("service")
+                args.setdefault("key", "cli-" + uuid.uuid4().hex)
+            else:
+                suffix = "get" if cmd == "service-get" else "services"
+            receipt = client.invoke(f"{SHORT}_naver_{suffix}", args)
+            _emit(out_s, receipt, True)
+            state = receipt.get("state")
+            return exit_code_for_code(state) if state in FINAL_STATES and state != "completed" else EXIT_OK
         if cmd == "ask":
             return _run_ask(args, in_s, out_s, err_s)
         if cmd == "repl":

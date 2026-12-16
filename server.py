@@ -20,6 +20,7 @@ import chat
 import api_product
 import local_mcp
 import mcp_wire
+import naver_proxy
 import responses_api
 from browser_bridge import BrowserBridge, BrowserError, BrowserTarget
 import targets
@@ -52,6 +53,25 @@ HINTS = {
     "idempotency_conflict": "This key already holds a different request. Use a new key for a new request.",
     "invalid_model_or_role": f"Use model {MODELS[0]} and role worker, reviewer or researcher.",
     "invalid_prompt": f"Send a non-empty prompt of at most {PROMPT_BYTES} UTF-8 bytes.",
+    "booking_time_passed": "Choose a future date and time in Korea (UTC+09:00).",
+    "invalid_booking_action": "Choose search, availability or prepare. Confirm in the Naver app.",
+    "invalid_booking_date": "Use a valid YYYY-MM-DD date in Korea.",
+    "invalid_booking_party_size": "Set party_size to an integer from 1 to 100.",
+    "invalid_booking_place": "Provide a place or area on one line, up to 120 characters.",
+    "invalid_booking_time": "Use HH:MM in 24-hour Korean time. The prepare action requires time.",
+    "invalid_booking_url": "Use a canonical booking.naver.com business or item link without tracking parameters.",
+    "invalid_checkout": "Send date and a later checkout date in YYYY-MM-DD format.",
+    "invalid_service_action": "Choose an action listed by bird services for the selected service.",
+    "invalid_service_name": "Use the name of a service connected in Bird, up to 64 characters.",
+    "invalid_query": "Use a single line of 1 to 500 characters for query.",
+    "invalid_origin": "Send the departure point as a single line of up to 500 characters.",
+    "invalid_party_size": "Use an integer from 1 to 100 for party_size.",
+    "invalid_date": "Use a valid YYYY-MM-DD date.",
+    "invalid_time": "Use HH:MM in the 24-hour clock.",
+    "missing_service_field": "Check the action's required fields with GET /v1/naver/services.",
+    "unknown_booking_field": "Use only booking fields listed by GET /v1/naver/booking.",
+    "unknown_service_field": "Use only fields listed by GET /v1/naver/services for this service.",
+    "use_availability_for_dates": "Use availability or prepare to filter by date, time and party size.",
     "context_length_exceeded": f"The transcript exceeds {PROMPT_BYTES} UTF-8 bytes. Shorten or summarize it.",
     "still_running": "The job is not finished. Send the same request again to keep waiting for it.",
     "tools_unsupported": "Text only. Remove tools and tool_choice.",
@@ -526,10 +546,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_owner(self, data):
         db, path = self.server.store, self.path
-        if self.command == "POST" and path in ("/v1/jobs", "/v1/chat/completions", "/v1/responses"):
+        proxy = path.startswith(naver_proxy.ROOT + "/")
+        if self.command == "POST" and (proxy or path in ("/v1/jobs", "/v1/chat/completions", "/v1/responses")):
             expected = self.header("X-Bird-Transport", None)
             require(expected is None or expected == db.routes[MODELS[0]],
                     "bird_transport_changed", 409)
+        if proxy:
+            return naver_proxy.route(self, data)
         if self.server.product or (self.command == "GET" and path in ("/v1/readiness", "/v1/health")):
             data = api_product.normalize(data)
             if api_product.route(self, data, failure=failure, error_body=error_body):

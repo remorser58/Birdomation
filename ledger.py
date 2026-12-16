@@ -41,6 +41,8 @@ FAILURE_SECONDS = 60
 AUTO_KEY_SECONDS = 2 * 86400
 AUTO_KEYS = ("CREATE TABLE IF NOT EXISTS auto_keys(base TEXT PRIMARY KEY, key TEXT NOT NULL, "
              "idem TEXT NOT NULL, used_at INTEGER NOT NULL, told_at INTEGER)")
+SERVICE_JOBS = ("CREATE TABLE IF NOT EXISTS service_jobs(job TEXT PRIMARY KEY, service TEXT NOT NULL, "
+                "action TEXT NOT NULL, search_url TEXT)")
 DEFAULT_ACCOUNT = "default"
 MAX_ACCOUNTS = 32
 ACCOUNT_NAME = "[a-z0-9][a-z0-9_-]{0,31}"
@@ -196,6 +198,7 @@ class Ledger:
                 if set(dict(db.execute("SELECT model,reason FROM hold"))) != set(MODELS):
                     raise RuntimeError("Invalid pause records")
                 db.execute(AUTO_KEYS)
+                db.execute(SERVICE_JOBS)
         self.routes = dict.fromkeys(MODELS, route)
         self.caps = caps or {}
         self.conversations = ConversationMemory(self, 'bird')
@@ -223,6 +226,7 @@ class Ledger:
             db.execute("CREATE TABLE IF NOT EXISTS hold(model TEXT PRIMARY KEY, reason TEXT)")
             db.executemany("INSERT OR IGNORE INTO hold(model) VALUES (?)", [(m,) for m in MODELS])
             db.execute(AUTO_KEYS)
+            db.execute(SERVICE_JOBS)
 
     def recover_device(self):
         """Called while holding the server instance lock, before accepting new requests."""
@@ -451,13 +455,13 @@ class Ledger:
             self.rouse()
         return result
 
-    def submit(self, key, data):
+    def submit(self, key, data, *, proxy=None):
         require(isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9._:-]{1,96}", key),
                 "invalid_idempotency_key")
         fields = normalize(data)
         model, role, prompt, ttl, access = fields[:5]
         account = data.get("account")
-        fingerprint = digest(list(fields))
+        fingerprint = digest(list(fields) if proxy is None else [proxy, *fields])
         with self.tx() as db:
             now = int(self.clock())
             self._expire(db, now)
@@ -465,6 +469,9 @@ class Ledger:
             if old:
                 require(old["fingerprint"] == fingerprint, "idempotency_conflict", 409)
                 return public(old), False
+            if proxy is not None and proxy[2] is not None:
+                require(proxy[2] > now, "booking_time_passed")
+                ttl = min(ttl, proxy[2] - now)
             accounts = self._accounts(db, model, now)
             require(not is_device_transport(self.routes[model])
                     or account is None or account in self.device_accounts, "device_account_unsupported", 400)
@@ -491,6 +498,9 @@ class Ledger:
                           deadline,prompt,workspace,root_id,exec,account) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
                        (job_id, digest(key), fingerprint, model, role, self.routes[model], now, now + ttl, prompt,
                         "write" if access == "exec" else access, root_id, int(access == "exec"), account))
+            if proxy is not None:
+                service, action, _, url = proxy
+                db.execute("INSERT INTO service_jobs VALUES(?,?,?,?)", (job_id, service, action, url))
             self.conversations.stage(db, job_id, key, prompt)
             item = public(self._row(db, job_id))
         with self._arrived:
@@ -674,7 +684,11 @@ class Ledger:
                  if networked else "No other tool, provider, paid action or external service.") +
                 (f" Its commands {reach}." if mode == "exec" else ""))
             instructions = INTRO[row["role"]] + " " + notice
-            if self.profile is not None:
+            service = db.execute("SELECT service FROM service_jobs WHERE job=?", (id,)).fetchone()
+            if service:
+                import naver_proxy
+                instructions = naver_proxy.instructions(service[0])
+            elif self.profile is not None:
                 instructions = (self.profile.text + "\n\n# Assignment\n\n" + INTRO[row["role"]] + " "
                                 + self.profile.assignment(mode, reach))
             if mode == "exec" and not self.exec_writes_project(model):

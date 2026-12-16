@@ -11,6 +11,7 @@ import sys
 
 import local_mcp
 import mcp_wire
+import naver_proxy
 
 MODELS = ("birdomation",)
 SHORT = "bird"
@@ -126,7 +127,17 @@ def request(method, path, body=None, key=None, wait=0):
     except (ValueError, RecursionError):
         raise bad from None
     if response.status in (200, 201) and "error" not in result:
-        if path == "/v1/accounts":
+        if path == naver_proxy.ROOT + "/services":
+            if result.get("object") != "list" or not isinstance(result.get("data"), list):
+                raise bad
+        elif path.startswith(naver_proxy.ROOT + "/"):
+            target = path.split("?")[0].split("/")
+            uid = result.get("id")
+            if (not isinstance(uid, str) or not re.fullmatch(JOB_ID, uid) or not isinstance(result.get("state"), str)
+                    or result.get("service") != target[3] or (len(target) == 5 and target[4] != uid)
+                    or result.get("automatic_confirmation") is not False):
+                raise bad
+        elif path == "/v1/accounts":
             rows = result.get("data")
             if result.get("object") != "list" or not isinstance(rows, list) or not all(account_row(r) for r in rows):
                 raise bad
@@ -181,6 +192,15 @@ def invoke(name, args):
     for field, value in args.items():
         if not _validate_arg(fields[field], value, field):
             raise ValueError("Invalid " + field + ".")
+    if name.startswith(SHORT + "_naver_"):
+        service = name.removeprefix(SHORT + "_naver_")
+        wait = args.get("wait", 0)
+        if service == "services":
+            return request("GET", naver_proxy.ROOT + "/services")
+        if service == "get":
+            return request("GET", f"{naver_proxy.ROOT}/{args['service']}/{args['id']}?wait={wait}", wait=wait)
+        body = {k: v for k, v in args.items() if k != "key"}
+        return request("POST", naver_proxy.ROOT + "/" + service, body, args["key"], wait=wait)
     if name in (f"{MODELS[0]}_submit", f"{SHORT}_device_send"):
         prompt = args["prompt"]
         if not prompt.strip() or "\0" in prompt or len(prompt.encode("utf-8")) > MAX_PROMPT:
