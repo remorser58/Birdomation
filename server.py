@@ -41,6 +41,8 @@ DEFAULT_HOME = Path.home() / ".birdomation"
 ERROR_TYPES = {401: "authentication_error", 403: "permission_error", 429: "rate_limit_error"}
 
 HINTS = {
+    "invalid_max_age": "Use max_age=0 for fresh reads or up to 300 seconds on a listed reusable action.",
+    "invalid_service_batch": "Supply 1 to 8 service items with their action and fields. Use one account per batch.",
     "unauthorized": "Use owner.key on the owner port and the worker key on the connector port.",
     "invalid_device_binding": "Use the dedicated device binding configured by bird2api.",
     "device_account_unsupported": "Use a device account listed by GET /v1/accounts or register it first.",
@@ -224,7 +226,7 @@ def worker_account(label):
     return DEFAULT_ACCOUNT if label == MODELS[0] else label.removeprefix("account.")
 
 
-def keys(home, create=False):
+def keys(home, create=False, *, include_lead=False):
     named = sorted(p.stem for p in home.glob("account.*.key"))
     if len(named) >= MAX_ACCOUNTS or any(not valid_account(worker_account(n))
                                          or worker_account(n) == DEFAULT_ACCOUNT for n in named):
@@ -232,9 +234,9 @@ def keys(home, create=False):
     result = {}
     if named and any(not os.path.lexists(home / (name + ".key")) for name in KEYS):
         raise SystemExit("A pool key is present but a bootstrap key is missing. Restore the original key.")
-    for name in (*KEYS, *named):
+    for name in (*KEYS, *named, *(("lead",) if include_lead else ())):
         path = home / (name + ".key")
-        if create and name in KEYS and not os.path.lexists(path):
+        if ((create and name in KEYS) or name == "lead") and not os.path.lexists(path):
             create_key(path)
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -406,7 +408,9 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.header("Authorization")
         require(auth.isascii() and auth.startswith("Bearer "), "unauthorized", 401)
         name = next((n for n, k in self.server.auth.items() if hmac.compare_digest(auth[7:], k)), None)
-        require(name is not None and (name == "owner") == self.server.owner, "unauthorized", 401)
+        require(name is not None and (name in ("owner", "lead")) == self.server.owner, "unauthorized", 401)
+        if name == "lead":
+            require(self.path == "/mcp", "unauthorized", 403)
         return name
 
     def read_object(self):
@@ -516,6 +520,19 @@ class Handler(BaseHTTPRequestHandler):
         require(bridge is not None, "unknown_account", 404)
         return bridge
 
+    def mcp_headers(self, data):
+        version = self.header("MCP-Protocol-Version", None)
+        method, params = data.get("method"), data.get("params", {})
+        if version == mcp_wire.CURRENT or mcp_wire.modern(method, params):
+            meta = mcp_wire.metadata(params)
+            if (not version or version != meta.get(mcp_wire.PROTOCOL)
+                    or self.header("Mcp-Method") != method
+                    or (method == "tools/call" and self.header("Mcp-Name") != (params.get("name") if isinstance(params, dict) else None))):
+                return mcp_wire.error(data.get("id"), -32020, "MCP headers disagree with request")
+        else:
+            require(version is None or version in worker.VERSIONS, "unsupported_protocol")
+        return None
+
     def route_worker(self, label, data):
         db, model, account = self.server.store, MODELS[0], worker_account(label)
         require(db.routes[model] == "connector", "inactive_transport", 403)
@@ -526,16 +543,9 @@ class Handler(BaseHTTPRequestHandler):
             self.server.activity.observe(action, result, account)
 
         if self.path == "/mcp":
-            version = self.header("MCP-Protocol-Version", None)
-            method, params = data.get("method"), data.get("params", {})
-            if version == mcp_wire.CURRENT or mcp_wire.modern(method, params):
-                meta = mcp_wire.metadata(params)
-                if (not version or version != meta.get(mcp_wire.PROTOCOL)
-                        or self.header("Mcp-Method") != method
-                        or (method == "tools/call" and self.header("Mcp-Name") != params.get("name"))):
-                    return self.send(400, mcp_wire.error(data.get("id"), -32020, "MCP headers disagree with request"))
-            else:
-                require(version is None or version in worker.VERSIONS, "unsupported_protocol")
+            problem = self.mcp_headers(data)
+            if problem:
+                return self.send(400, problem)
             result = worker.rpc(db, model, data, account=account, observe=observe, explain=error_body)
             return self.send(202 if result is None else 200, result)
         m = re.fullmatch(r"/work/(reserve|receive|report|skill_read|workspace_[a-z]{1,16})", self.path)
@@ -546,6 +556,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_owner(self, data):
         db, path = self.server.store, self.path
+        if path == "/mcp":
+            import client
+            require(self.command == "POST", "post_only", 405)
+            problem = self.mcp_headers(data)
+            if problem:
+                return self.send(400, problem)
+            result = client.MCP(lead=True, db=db).handle(data)
+            return self.send(202 if result is None else 200, result)
         proxy = path.startswith(naver_proxy.ROOT + "/")
         if self.command == "POST" and (proxy or path in ("/v1/jobs", "/v1/chat/completions", "/v1/responses")):
             expected = self.header("X-Bird-Transport", None)
@@ -698,8 +716,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def run(args, home):
     with instance(home), ExitStack() as stack:
-        auth = keys(home)
-        worker_keys = {label: key for label, key in auth.items() if label != "owner"}
+        auth = keys(home, include_lead=True)
+        worker_keys = {label: key for label, key in auth.items() if label not in ("owner", "lead")}
         accounts = tuple(worker_account(label) for label in worker_keys)
         bridges = {}
         device_binding = None
@@ -749,7 +767,7 @@ def run(args, home):
                 if conn.execute("SELECT 1 FROM jobs WHERE state IN "
                                 "('queued','offered','running') LIMIT 1").fetchone():
                     raise SystemExit("미완료 작업이 있어 자동 시작하지 않습니다.")
-        owner = stack.enter_context(Endpoint(args.port, db, {"owner": auth["owner"]}, True,
+        owner = stack.enter_context(Endpoint(args.port, db, {n: auth[n] for n in ("owner", "lead")}, True,
                                              chat_wait=args.chat_wait,
                                              keyless=getattr(args, "keyless_chat", False),
                                              product=getattr(args, "api_product", False)))

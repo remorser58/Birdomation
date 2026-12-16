@@ -69,7 +69,7 @@ def capabilities(db):
         "endpoints": ["/v1/chat/completions", "/v1/responses", "/v1/models",
                       "/v1/readiness", "/v1/health", "/v1/device/status",
                       "/v1/device/observe", "/v1/device/control", "/v1/workspace",
-                      "/v1/naver/services", "/v1/naver/booking"],
+                      "/v1/naver/services", "/v1/naver/booking", "/v1/naver/batch", "/mcp"],
         "backend": kind,
         "device_binding": route.partition(":")[2] if device else None,
         "browser_session": browser_session(db) if kind in ("aside", "cdp") else None,
@@ -606,8 +606,8 @@ def run(argv=None):
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     parser = argparse.ArgumentParser(
         prog=ALIAS, description=PRODUCT + " · 버드 로컬 API 및 MCP 게이트웨이",
-        epilog="start  연결하고 실행  |  doctor  설치 점검  |  inspect  전송 없이 기기 확인  |  status  서버 상태  |  mcp  로컬 MCP  |  relay  수동 전달")
-    commands = ("start", "doctor", "inspect", "manage", "setup", "serve", "status", "account-add", "account-remove", "mcp", "relay")
+        epilog="start  연결하고 실행  |  doctor  설치 점검  |  inspect  전송 없이 기기 확인  |  status  서버 상태  |  mcp  소유자용 MCP  |  lead  리드용 서비스 MCP  |  relay  수동 전달")
+    commands = ("start", "doctor", "inspect", "manage", "setup", "serve", "status", "account-add", "account-remove", "mcp", "lead", "relay")
     parser.add_argument("command", nargs="?", choices=commands, default="start" if interactive and not argsv else "serve")
     parser.add_argument("--home", type=Path, help="Private state directory.")
     parser.add_argument("--backend", choices=("macos", "mirroring", "droid", "aside", "cdp", "connector"))
@@ -636,13 +636,13 @@ def run(argv=None):
         parser.error("--require-idle, --public-host and --no-workspace are serve options.")
     if args.no_workspace and (args.workspace or args.allow_write or args.allow_exec):
         parser.error("--no-workspace conflicts with workspace options.")
-    if args.command == "mcp":
+    if args.command in ("mcp", "lead"):
         import client
         if args.home:
             os.environ[MODEL.upper() + "_HOME"] = str(args.home.expanduser().absolute())
         if args.port:
             os.environ[MODEL.upper() + "_PORT"] = str(args.port)
-        client.serve(sys.stdin.buffer, sys.stdout.buffer)
+        client.serve(sys.stdin.buffer, sys.stdout.buffer, lead=args.command == "lead")
         return
     if os.name != "posix":
         parser.error("Birdomation supports macOS and Linux.")

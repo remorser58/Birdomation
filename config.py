@@ -88,13 +88,18 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     commands = ap.add_subparsers(dest="target", required=True)
     commands.add_parser("omp")
+    commands.add_parser("lead", help="Generic MCP stdio configuration for Bird-connected services only.")
     spec = commands.add_parser("connector")
     spec.add_argument("host", type=str.lower)
     spec.add_argument("--workspace", choices=("none", "read", "write", "exec"), default="none")
     spec.add_argument("--omp-profile", action="store_true", help="The server runs with --omp-profile.")
     args = ap.parse_args()
     try:
-        cfg = omp() if args.target == "omp" else connector(args.host, args.workspace, args.omp_profile)
+        if args.target == "lead":
+            cfg = omp()
+            cfg["mcpServers"]["birdomation"]["args"] = ["-B", str(Path(__file__).resolve().with_name("bird2api.py")), "lead"]
+        else:
+            cfg = omp() if args.target == "omp" else connector(args.host, args.workspace, args.omp_profile)
     except ValueError as exc:
         ap.error(str(exc))
     print(json.dumps(cfg, ensure_ascii=False, indent=2))

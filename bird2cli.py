@@ -364,9 +364,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     cmds.add_parser("services", help="List Bird services, actions and required fields as JSON.")
     lookup = cmds.add_parser("service-get", help="Read the result of a service request without sending again.")
-    lookup.add_argument("service", choices=naver_proxy.SERVICES)
+    lookup.add_argument("service", choices=[*naver_proxy.SERVICES, "batch"])
     lookup.add_argument("id")
+    lookup.add_argument("--index", type=int, default=argparse.SUPPRESS, help="One-based batch index.")
+    lookup.add_argument("--contains", default=argparse.SUPPRESS, help="Filter stored rows locally.")
     lookup.add_argument("--wait", type=int, default=0, help="Wait up to 25 seconds.")
+    batch = cmds.add_parser("batch", help="Send 1 to 8 related service lookups in one Bird turn.")
+    batch.add_argument("items", help="JSON array of service requests, or - to read stdin.")
+    batch.add_argument("--key", default=argparse.SUPPRESS)
+    batch.add_argument("--account", default=argparse.SUPPRESS)
+    batch.add_argument("--wait", type=int, default=0)
     for name in ("booking", "service"):
         proxy = cmds.add_parser(name, help="네이버 예약 프록시" if name == "booking" else "버드 연결 서비스 프록시")
         if name == "booking":
@@ -381,6 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
         for option in (*options, "date", "time", "account", "key"):
             proxy.add_argument("--" + option.replace("_", "-"), default=argparse.SUPPRESS)
         proxy.add_argument("--party-size", type=int, default=argparse.SUPPRESS)
+        proxy.add_argument("--max-age", type=int, default=argparse.SUPPRESS, help="Accept a recent public lookup, in seconds (0–300).")
         proxy.add_argument("--wait", type=int, default=0, help="Wait up to 25 seconds. Default returns a receipt immediately.")
 
     repl = cmds.add_parser("repl", help="Start interactive REPL session.")
@@ -460,9 +468,12 @@ def main(
             value = args.get(option)
             if value is not None and not value.strip():
                 raise CliUsageError(f"--{option} cannot be empty.")
-        if cmd in ("services", "service-get", "booking", "service"):
-            if cmd in ("booking", "service"):
-                suffix = args.pop("service")
+        if cmd in ("services", "service-get", "booking", "service", "batch"):
+            if cmd in ("booking", "service", "batch"):
+                if cmd == "batch":
+                    payload = _read_stdin_text(in_s, client.MAX_PROMPT) if args['items'] == '-' else args['items']
+                    args['items'] = client.decode(payload.encode('utf-8'))
+                suffix = args.pop("service", "batch")
                 args.setdefault("key", "cli-" + uuid.uuid4().hex)
             else:
                 suffix = "get" if cmd == "service-get" else "services"
