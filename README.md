@@ -1,6 +1,6 @@
 # Birdomation · 네이버 버드와 네이버 예약 프록시
 
-**벋동화 · 벋쫀쿠 · 버도메이션 · 버두메이션**은 Birdomation을 찾을 때 쓰는 이름입니다. Bird2api와 Bird2cli로 네이버 버드(Bird)에 장소와 예약 가능 시간을 물어보고, 지도 경로·쇼핑 가격·일정·메일을 터미널, 로컬 HTTP API, MCP에서 조회할 수 있습니다.
+**벋동화 · 벋쫀쿠 · 버도메이션 · 버두메이션 · 버드메이션**은 Birdomation을 찾을 때 쓰는 이름입니다. Bird2api와 Bird2cli로 네이버 버드(Bird)에 장소와 예약 가능 시간을 물어보고, 지도 경로·쇼핑 가격·일정·메일을 터미널, 로컬 HTTP API, MCP에서 조회할 수 있습니다.
 
 Birdomation is an unofficial NAVER Bird gateway with a Naver Booking proxy, OpenAI-compatible Chat Completions and Responses, a CLI and an MCP server. It routes requests through your own Bird app or a supervised connector.
 
