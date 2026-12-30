@@ -23,6 +23,8 @@ python bird2api.py serve
 
 설치 명령은 `bird.cmd`를 만듭니다. PATH 변경은 현재 터미널에만 적용됩니다. 새 PowerShell에서는 저장소로 이동해 `python bird2cli.py services`로 목록을 확인하세요. `python bird2cli.py booking search "서울역 한식"`으로 요청한 후 `python bird2api.py relay`에서 직접 전달할 수 있습니다. 버드의 답변을 입력하고 새 줄에 `/done`을 입력한 뒤 확인하세요. 커넥터 모드에서는 작업자가 연결되거나 수동 전달을 시작하기 전까지 `status`가 대기 상태를 표시합니다.
 
+Windows의 `.cmd` 명령에 `%TEMP%` 같은 문구를 인수로 넘기면 `cmd.exe`가 실제 환경 변수 값으로 바꿀 수 있습니다. 문구를 그대로 보내려면 저장소 폴더에서 PowerShell로 `python -B bird2cli.py ask '%TEMP%의 의미는?'`을 실행하세요. 여러 줄이나 특수문자가 섞인 질문은 UTF-8 표준 입력으로 `python -B bird2cli.py ask -`에 전달하세요.
+
 - 아래 예시의 `python3` 대신 `python`을 사용하세요. 한글을 파일이나 파이프로 전달할 때는 UTF-8을 사용하세요. PowerShell 7 이상을 권장합니다.
 - 기본 저장소는 `$HOME\.birdomation`입니다. Windows에서는 현재 사용자와 시스템, 관리자만 접근할 수 있어야 합니다. 기존 폴더에 다른 사용자의 권한이 있거나 경로에 링크나 정션이 있으면 시작하지 않습니다. 새 저장소는 `--home`으로 지정하고 CLI와 MCP에도 같은 `BIRDOMATION_HOME`을 설정하세요.
 - Android에서는 `adb.exe`를 PATH에 추가하거나 Android SDK의 `ANDROID_HOME`을 설정하세요. 브라우저 연결은 실험 기능이며 실행 중인 Aside 또는 로컬 CDP 디버깅 포트가 필요합니다. 버드 대화 화면이 있어야 합니다.
