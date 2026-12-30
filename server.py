@@ -839,8 +839,8 @@ def main():
     serve.add_argument("--cdp-port", type=int)
     serve.add_argument("--browser-url")
     serve.add_argument("--require-idle", action="store_true")
-    serve.add_argument("--port", type=int, default=int(os.getenv("BIRDOMATION_PORT", "8095")))
-    serve.add_argument("--worker-port", type=int, default=8096)
+    serve.add_argument("--port", type=int, default=os.getenv("BIRDOMATION_PORT"))
+    serve.add_argument("--worker-port", type=int, default=os.getenv("BIRDOMATION_WORKER_PORT"))
     serve.add_argument("--workspace")
     serve.add_argument("--allow-write", action="store_true")
     serve.add_argument("--allow-exec", action="store_true")
@@ -858,6 +858,8 @@ def main():
     home = Path(os.getenv("BIRDOMATION_HOME") or DEFAULT_HOME).expanduser().absolute()
     if args.command == "serve":
         targets.check_worker_host(args.public_host, args.device_transport)
+        if args.port is None or args.worker_port is None:
+            api_product.listener_ports(args, api_product.read_config(home))
     if args.command == "init":
         api_product.initialize(home)
         print("Private keys and job ledger ready in", home)

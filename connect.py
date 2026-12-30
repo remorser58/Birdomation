@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import webbrowser
 
+import api_product
 import client
 import config
 import host_os
@@ -23,7 +24,6 @@ from ledger import is_device_transport
 
 MODEL, = server.MODELS
 ENV = MODEL.upper()
-PORT, WORKER = 8095, 8096
 ACCOUNT = "https://bird.naver.com/"
 
 
@@ -42,8 +42,8 @@ def cli():
     p.add_argument("--open", action="store_true", help="실행 시 공식 Bird 페이지를 브라우저에서 엽니다.")
     p.add_argument("--omp-profile", action="store_true",
                    help="server.py omp-profile build로 만든 OMP 프로필을 작업마다 함께 전달합니다.")
-    p.add_argument("--port", type=int, default=os.getenv(ENV + "_PORT", str(PORT)))
-    p.add_argument("--worker-port", type=int, default=os.getenv(ENV + "_WORKER_PORT", str(WORKER)))
+    p.add_argument("--port", type=int, default=os.getenv(ENV + "_PORT"))
+    p.add_argument("--worker-port", type=int, default=os.getenv(ENV + "_WORKER_PORT"))
     p.add_argument("--host", type=str.lower, help="이미 운영 중인 HTTPS 프록시의 DNS 이름")
     p.add_argument("--device-transport", choices=("macos", "droid", "aside", "cdp"))
     p.add_argument("--app-path")
@@ -55,6 +55,9 @@ def cli():
     p.add_argument("--cdp-port", type=int)
     p.add_argument("--browser-url")
     a = p.parse_args()
+    a.home = Path(os.getenv(ENV + "_HOME") or server.DEFAULT_HOME).expanduser().absolute()
+    if a.port is None or (a.worker_port is None and not a.check):
+        api_product.listener_ports(a, api_product.read_config(a.home))
     if a.open and (a.check or a.prepare):
         p.error("--open은 서버를 시작할 때만 사용하세요.")
     if not 1 <= a.port <= 65535:
@@ -77,7 +80,11 @@ def read_fragment(path):
         raise SystemExit(str(exc)) from None
 
 
-EARLIER = frozenset()
+# Fingerprints of shipped plain and profiled connectors, with the owner's host normalized.
+EARLIER = frozenset({
+    "2b541edd249e04bd790b3293e5fa07d8c7ff7b31afd66dbecd2a26430f44fe16",
+    "978bcdf204e1c89dc8a3db85bd4b8068d00ebfbfc3990f593a5a1c5ea9869550",
+})
 
 
 def canonical(spec, host=None):
@@ -218,15 +225,13 @@ def main():
         return
     targets.check_backend(args.device_transport)
     os.umask(0o077)
-    home = Path(os.getenv(ENV + "_HOME") or server.DEFAULT_HOME).expanduser().absolute()
+    home = args.home
     if args.host:
-        import api_product
         targets.check_worker_host(args.host, args.device_transport or api_product.read_config(home).get("backend"))
     first_setup = prepare(home, args.host, args.omp_profile)
     print("OMP 설정 조각", home / "omp.json")
     print("서비스 확인", ACCOUNT)
     if first_setup:
-        import api_product
         api_product.show_install_help(True)
     opts = ["serve", "--require-idle", "--port", str(args.port), "--worker-port", str(args.worker_port)]
     if args.omp_profile:
