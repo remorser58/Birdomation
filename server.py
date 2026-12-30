@@ -858,15 +858,11 @@ def main():
     home = Path(os.getenv("BIRDOMATION_HOME") or DEFAULT_HOME).expanduser().absolute()
     if args.command == "serve":
         targets.check_worker_host(args.public_host, args.device_transport)
-    private(home)
     if args.command == "init":
-        with instance(home):
-            path = home / "jobs.sqlite3"
-            first = not os.path.lexists(path) and not any(home.glob("*.key"))
-            Ledger(path, create=first)
-            keys(home, True)
+        api_product.initialize(home)
         print("Private keys and job ledger ready in", home)
         return
+    private(home)
     if args.command in ("account-add", "account-remove"):
         remove = args.command == "account-remove"
         path = account_key(home, args.account, remove)

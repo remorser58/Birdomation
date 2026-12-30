@@ -44,6 +44,8 @@ jobs:
                   worker.bind(('127.0.0.1', 0))
                   ports = ['--port', str(owner.getsockname()[1]), '--worker-port', str(worker.getsockname()[1])]
               run('bird2api.py', 'setup', '--backend', 'connector', *ports)
+              run('server.py', 'init')
+              run('config.py', 'lead')
               run('connect.py', '--prepare', *ports)
               run('bird2api.py', 'doctor')
               windows = os.name == 'nt'
@@ -52,6 +54,7 @@ jobs:
                                     stdout=subprocess.PIPE, encoding='utf-8') as server:
                   try:
                       assert server.stdout.readline().startswith('Owner ')
+                      run('client.py', 'status')
                       receipt = json.loads(run('bird2cli.py', 'booking', 'search', '서울역 한식'))
                       run('bird2api.py', 'relay', text='{"options":[{"name":"서울역"}]}\n/done\ny\n')
                       result = json.loads(run('bird2cli.py', 'service-get', 'booking', receipt['id']))
