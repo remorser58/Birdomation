@@ -160,9 +160,23 @@ curl -sS http://127.0.0.1:8095/v1/naver/booking \
 
 ## 선택 기능으로 대화 기록 사용하기
 
-아래의 선택적 Bun 기록기 설치 절차는 macOS와 Linux용입니다. Windows에서 게이트웨이와 작업 원장을 사용하기 위해 이 기록기를 설치할 필요는 없습니다.
+기록기는 선택 사항입니다. [Bun](https://bun.sh/)이 필요하며 기록기를 지원하는 다른 동화 시리즈에서도 새 대화를 저장할 수 있습니다. 메일·일정 등 민감한 대화가 포함될 수 있으므로 필요한 대상만 선택하세요. 기존에 설치된 기록기가 없을 때만 설치하고 서버를 다시 시작하세요.
 
-[Bun](https://bun.sh/)과 함께 `omation-memory.ts`를 설치하면 이 기록기를 지원하는 다른 동화 시리즈에서도 새 대화를 저장합니다. 메일·일정 등 민감한 대화가 포함될 수 있으므로 필요한 대상만 선택하세요. 아래 첫 명령은 기존에 설치된 기록기가 없을 때만 실행합니다.
+Windows PowerShell에서는 아래처럼 본인 전용 SQLite에 기록할 수 있습니다. 설정 파일과 기록 폴더의 접근 권한을 현재 사용자, 시스템, 관리자로 제한하세요. 링크, 정션, 다른 사용자에게 노출된 저장소는 거부합니다.
+
+~~~powershell
+$bin = Join-Path $HOME '.local\bin'
+New-Item -ItemType Directory -Force -Path $bin | Out-Null
+$writer = Join-Path $bin 'omation-memory.ts'
+if (Test-Path $writer) { throw '기존 기록기 파일을 먼저 확인하세요.' }
+Copy-Item .\omation-memory.ts $writer
+bun $writer --setup local
+bun $writer --status
+~~~
+
+Windows에서 아래 명령의 `omation-memory`는 `bun $writer`로 바꾸세요. `--setup off`는 저장과 조회를 끕니다. 서버에서 기록기 자체를 실행하지 않으려면 시작 전에 `$env:OMATION_MEMORY_WRITER = 'off'`를 설정하세요.
+
+macOS와 Linux에서는 아래처럼 설치합니다. `--connect`에는 해당 클라이언트의 설정 폴더와 쓰기 권한이 필요합니다. Codex 등록에는 설치된 Codex CLI가, OMP에는 OMP와 mneMopi 소스 모듈이 필요합니다.
 
 ~~~bash
 ln -s "$PWD/omation-memory.ts" "$HOME/.local/bin/omation-memory"

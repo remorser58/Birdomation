@@ -16,10 +16,10 @@ jobs:
     env:
       OMATION_MEMORY_WRITER: 'off'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.10'
       - name: Run offline checks
@@ -74,3 +74,40 @@ jobs:
                               server.kill()
                               raise
                       assert server.returncode == 0, server.returncode
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Store and recall an isolated conversation and reject exposed settings
+        shell: python {0}
+        run: |
+          import json, os, subprocess, tempfile
+          from pathlib import Path
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp).resolve() / '버드 기록'
+              env = dict(os.environ, OMATION_MEMORY_AGENT_DIR=str(root), OMATION_MEMORY_CWD=str(root))
+              def memory(*args, text=''):
+                  return subprocess.run(['bun', 'omation-memory.ts', *args], check=True, input=text,
+                                        encoding='utf-8', stdout=subprocess.PIPE, timeout=10, env=env).stdout
+              assert json.loads(memory('--setup', 'local'))['targets'] == ['local']
+              assert json.loads(memory('--status'))['targets'] == ['local']
+              turn = json.dumps(dict(bot='bird', session='one', id='1', user='한글', assistant='서울역', cwd=str(root)))
+              memory(text=turn)
+              memory(text=turn)
+              data = json.loads(memory('--recall', '한글'))
+              assert len(data['results']) == 1 and '서울역' in data['results'][0]['content']
+              msg = dict(id=1, jsonrpc='2.0', method='tools/call', params=dict(name='omation_recall', arguments={'query':'한글'}))
+              reply = json.loads(memory('--mcp', 'local', text=json.dumps(msg) + '\n'))['result']
+              assert json.loads(reply['content'][0]['text']) == data
+              assert json.loads(memory('--setup', 'omo'))['targets'] == ['omo']
+              memory('--connect', 'omo')
+              memory('--connect', 'omo')
+              server = json.loads((root / 'omo' / 'mcp.json').read_text(encoding='utf-8'))['mcpServers']['omation-memory']
+              assert server['args'][1:] == ['--mcp', 'omo']
+              assert json.loads(memory('--setup', 'off'))['targets'] == []
+              assert json.loads(memory('--mcp', 'local', text=json.dumps(msg) + '\n'))['result']['isError']
+              target = root / 'targets.json'
+              if os.name == 'nt':
+                  subprocess.run(['icacls', str(target), '/grant', '*S-1-1-0:(R)'], check=True, capture_output=True)
+              else:
+                  target.chmod(0o644)
+              denied = subprocess.run(['bun', 'omation-memory.ts', '--status'], env=env, capture_output=True, timeout=10)
+              assert denied.returncode != 0 and not denied.stdout
