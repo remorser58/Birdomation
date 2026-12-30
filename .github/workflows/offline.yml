@@ -1,0 +1,76 @@
+name: Offline checks
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      OMATION_MEMORY_WRITER: 'off'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Run offline checks
+        run: python -B -m unittest discover -s tests -v
+      - name: Start both listeners and complete a booking lookup over the local relay
+        shell: python {0}
+        run: |
+          import json, os, signal, socket, subprocess, sys, tempfile
+          from pathlib import Path
+
+          python = [sys.executable, '-B']
+
+          def run(*args, text=''):
+              return subprocess.run([*python, *args], check=True, input=text, encoding='utf-8',
+                                    stdout=subprocess.PIPE, timeout=25).stdout
+
+          with tempfile.TemporaryDirectory() as temp:
+              home = Path(temp).resolve() / '버드 상태'
+              os.environ['BIRDOMATION_HOME'] = str(home)
+              with socket.socket() as owner, socket.socket() as worker:
+                  owner.bind(('127.0.0.1', 0))
+                  worker.bind(('127.0.0.1', 0))
+                  ports = ['--port', str(owner.getsockname()[1]), '--worker-port', str(worker.getsockname()[1])]
+              run('bird2api.py', 'setup', '--backend', 'connector', *ports)
+              run('connect.py', '--prepare', *ports)
+              run('bird2api.py', 'doctor')
+              windows = os.name == 'nt'
+              flags = subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0
+              with subprocess.Popen([*python, 'bird2api.py', 'serve'], creationflags=flags,
+                                    stdout=subprocess.PIPE, encoding='utf-8') as server:
+                  try:
+                      assert server.stdout.readline().startswith('Owner ')
+                      receipt = json.loads(run('bird2cli.py', 'booking', 'search', '서울역 한식'))
+                      run('bird2api.py', 'relay', text='{"options":[{"name":"서울역"}]}\n/done\ny\n')
+                      result = json.loads(run('bird2cli.py', 'service-get', 'booking', receipt['id']))
+                      assert result['options'][0]['name'] == '서울역' and not result['automatic_confirmation']
+                      assert json.loads(run('bird2api.py', 'status'))['ready']
+                      for mode in ('mcp', 'lead'):
+                          init = dict(method='initialize', params=dict(protocolVersion='2025-06-18'))
+                          call = dict(method='tools/call', params=dict(name='bird_naver_services', arguments={}))
+                          wire = ''.join(json.dumps(dict(msg, id=i, jsonrpc='2.0')) + '\n'
+                                         for i, msg in enumerate((init, call)))
+                          reply = json.loads(run('bird2api.py', mode, text=wire).splitlines()[-1])
+                          catalog = json.loads(reply['result']['content'][0]['text'])
+                          assert any(item['service'] == 'booking' for item in catalog['data'])
+                  finally:
+                      if server.poll() is None:
+                          server.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGTERM)
+                          try:
+                              server.wait(timeout=15)
+                          except subprocess.TimeoutExpired:
+                              server.kill()
+                              raise
+                      assert server.returncode == 0, server.returncode

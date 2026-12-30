@@ -16,7 +16,9 @@ class LeadReadinessTests(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.now = 1000
         with patch.dict('os.environ', OMATION_MEMORY_WRITER='off'):
-            self.db = Ledger(Path(home.name) / 'jobs.sqlite3', create=True,
+            state = Path(home.name).resolve() / 'gateway'
+            server.private(state)
+            self.db = Ledger(state / 'jobs.sqlite3', create=True,
                              clock=lambda: self.now, accounts=(DEFAULT_ACCOUNT, 'secondary'))
         self.activity = server.connection_status(self.db)
         self.mcp = client.MCP(lead=True, db=self.db)

@@ -1,6 +1,7 @@
 """Resolve each account to one physical target before saving or serving."""
 from argparse import Namespace
 from pathlib import Path
+import sys
 from urllib.parse import urlsplit
 
 from browser_bridge import (ASIDE_PROFILE, CHROME_PROFILE, DEFAULT_CDP_PORT, BrowserError,
@@ -13,7 +14,13 @@ BROWSERS = ("aside", "cdp")
 NATIVE_FIELDS = ("app_path", "adb_serial", "droidpod_url", "droidpod_key_file")
 
 
+def check_backend(backend: str | None) -> None:
+    if backend in ("macos", "mirroring") and sys.platform != "darwin":
+        raise SystemExit("Bird.app 제어와 iPhone 미러링은 macOS에서만 사용할 수 있습니다.")
+
+
 def check_worker_host(host: str | None, backend: str | None) -> None:
+    check_backend(backend)
     if host and backend not in (None, "connector"):
         raise SystemExit("원격 작업자 도메인은 connector 전용입니다. 도메인을 빼거나 별도 --home에서 connector를 설정하세요.")
 
@@ -100,6 +107,7 @@ def _identity(target: DeviceTarget | BrowserTarget) -> tuple:
 def resolve(config: dict) -> list[DeviceTarget | BrowserTarget]:
     """Account names cannot make a shared tab, port or device independent."""
     kind = config["backend"]
+    check_backend(kind)
     if kind == "connector":
         return []
     group = "browser_accounts" if kind in BROWSERS else "device_accounts"

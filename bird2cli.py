@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 from pathlib import Path
-import shlex
 import sys
 import time
 import uuid
 
 import client
+import host_os
 import local_mcp
 import naver_proxy
 
@@ -86,7 +87,7 @@ def _read_stdin_text(in_stream: object, limit: int) -> str:
     if buf is not None:
         raw = buf.read(limit + 1)
         try:
-            text = raw.decode("utf-8")
+            text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise CliUsageError("Standard input must be valid UTF-8.") from exc
     else:
@@ -224,13 +225,12 @@ def _run_ask(args: dict, in_stream: object, out_stream: object, err_stream: obje
 
 def _install_cli(args: dict, out_stream: object) -> int:
     bin_dir = Path(args.get("bin_dir") or "~/.local/bin").expanduser().resolve()
-    shim = bin_dir / SHORT
     script = str(Path(__file__).resolve())
-    py = sys.executable or "python3"
-    content = f"#!/bin/sh\nexec {shlex.quote(py)} -B {shlex.quote(script)} \"$@\"\n"
-    existed = shim.exists()
-    if shim.is_symlink() or (existed and (
-            not shim.is_file() or shim.stat().st_size != len(content.encode()) or shim.read_bytes() != content.encode())):
+    name, content = host_os.launcher(SHORT, sys.executable, script)
+    shim = bin_dir / name
+    existed = os.path.lexists(shim)
+    if existed and (not host_os.plain(shim) or not shim.is_file() or shim.stat().st_nlink != 1
+                    or shim.stat().st_size != len(content) or shim.read_bytes() != content):
         raise CliUsageError(f"Existing command at {shim} belongs to another installation. Choose --bin-dir.")
     if args.get("uninstall"):
         if existed:
@@ -244,9 +244,10 @@ def _install_cli(args: dict, out_stream: object) -> int:
 
     if not existed:
         bin_dir.mkdir(parents=True, exist_ok=True)
-        with shim.open("x", encoding="utf-8") as target:
+        with shim.open("xb") as target:
             target.write(content)
-    shim.chmod(0o755)
+    if os.name == "posix":
+        shim.chmod(0o755)
     payload = {"ok": True, "action": "installed", "path": str(shim), "target": script}
     if args["json"]:
         print(client.encode(payload), file=out_stream)  # type: ignore[arg-type]
@@ -443,6 +444,7 @@ def main(
     out_stream: object | None = None,
     err_stream: object | None = None,
 ) -> int:
+    host_os.utf8_streams()
     in_s = sys.stdin if in_stream is None else in_stream
     out_s = sys.stdout if out_stream is None else out_stream
     err_s = sys.stderr if err_stream is None else err_stream

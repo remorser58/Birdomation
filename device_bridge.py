@@ -6,15 +6,12 @@ payment, booking, subscription-cancel, or call-confirmation approvals automatica
 from contextlib import contextmanager
 from dataclasses import dataclass
 import base64
-import fcntl
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import re
-import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -24,6 +21,8 @@ from typing import Final, Iterator, TypeAlias, TypedDict
 import urllib.parse
 import xml.etree.ElementTree as ET
 
+import host_os
+import private_state
 from ledger import DEFAULT_ACCOUNT, OUTPUT_BYTES, valid_account
 import native_input
 import native_jxa
@@ -107,11 +106,10 @@ class DeviceError(Exception):
 
 
 def private_directory(path):
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = path.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_mode & 0o077 or path.resolve() != path):
-        raise DeviceError("device_directory_refused")
+    try:
+        private_state.directory(path, create=True)
+    except (OSError, host_os.NotPrivate):
+        raise DeviceError("device_directory_refused") from None
 
 
 def _read_secret(path_str):
@@ -119,34 +117,33 @@ def _read_secret(path_str):
     if not path.is_absolute() or ".." in path.parts:
         raise DeviceError("droidpod_key_invalid")
     try:
-        parent = path.parent.lstat()
-        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
-                or parent.st_mode & 0o077):
-            raise DeviceError("droidpod_key_invalid")
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as fp:
-            st = os.fstat(fp.fileno())
-            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-                    or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > 4096):
-                raise DeviceError("droidpod_key_invalid")
-            token = fp.read(4097).strip()
+        private_state.directory(path.parent)
+        token = host_os.read_private(path, 4096)[0].strip()
         if not token or not re.fullmatch(rb"[!-~]{1,4096}", token):
             raise DeviceError("droidpod_key_invalid")
         return token.decode("ascii")
-    except DeviceError:
-        raise
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, host_os.NotPrivate):
         raise DeviceError("droidpod_key_invalid") from None
 
 
 def osascript_path():
     if sys.platform != "darwin":
         return None
-    found = shutil.which("osascript")
+    found = host_os.which("osascript")
     return str(Path(found).absolute()) if found else None
 
 
 def adb_path():
-    found = shutil.which("adb")
+    program = "adb.exe" if os.name == "nt" else "adb"
+    found = host_os.which(program)
+    roots = [os.getenv(name) for name in ("ANDROID_HOME", "ANDROID_SDK_ROOT")]
+    if os.name == "nt" and os.getenv("LOCALAPPDATA"):
+        roots.append(Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk")
+    for root in roots:
+        if found:
+            break
+        if root and Path(root).is_absolute():
+            found = host_os.which(program, path=Path(root) / "platform-tools")
     return str(Path(found).absolute()) if found else None
 
 
@@ -221,12 +218,14 @@ class DeviceBridge:
             raise DeviceError("invalid_device_binding")
         if target.transport == "macos" and target.bundle_id != MACOS_BUNDLE_ID:
             raise DeviceError("invalid_device_binding")
+        if target.transport == "macos" and sys.platform != "darwin":
+            raise DeviceError("macos_automation_unsupported")
         self.target = target
         self._mirroring = target.transport == "macos" and Path(target.app_path or DEFAULT_MACOS_APP).resolve() == Path(MIRRORING_APP)
         self._bundle = MIRRORING_BUNDLE if self._mirroring else target.bundle_id
         self._adb_serial = target.adb_serial
         self._selection = threading.Lock()
-        self.home = Path(home).resolve()
+        self.home = Path(home).absolute()
         self.state_dir = self.home / "device" / target.account
         private_directory(self.home)
         private_directory(self.home / "device")
@@ -552,15 +551,15 @@ class DeviceBridge:
     @contextmanager
     def _turn(self) -> Iterator[None]:
         """Exclude navigation and other sends for this account through final readback."""
-        fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise DeviceError("device_provider_busy") from None
+            private_state.directory(self.state_dir)
+            lock = host_os.Lock(self.state_dir / "turn.lock")
+        except BlockingIOError:
+            raise DeviceError("device_provider_busy") from None
+        except (OSError, host_os.NotPrivate):
+            raise DeviceError("device_directory_refused") from None
+        with lock:
             yield
-        finally:
-            os.close(fd)
 
     def control(self, action: str) -> _Observation:
         """Navigate only the selected app and keep navigation out of active turns."""
@@ -602,24 +601,14 @@ class DeviceBridge:
 
     def _write_receipt(self, data: dict) -> None:
         encoded = (json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-        fd, name = tempfile.mkstemp(prefix=".receipt-", dir=self.state_dir)
-        try:
-            with os.fdopen(fd, "wb") as fp:
-                fp.write(encoded)
-                fp.flush()
-                os.fsync(fp.fileno())
-            os.chmod(name, 0o600)
-            os.replace(name, self.receipt_path)
-        finally:
-            if os.path.exists(name):
-                os.unlink(name)
+        private_state.write(self.receipt_path, encoded)
 
     def _read_receipt(self) -> dict | None:
         try:
-            data = json.loads(self.receipt_path.read_text(encoding="utf-8"))
+            data = json.loads(host_os.read_private(self.receipt_path, MAX_WIRE)[0].decode("utf-8"))
         except FileNotFoundError:
             return None
-        except (OSError, ValueError, RecursionError):
+        except (OSError, ValueError, RecursionError, host_os.NotPrivate):
             raise DeviceError("device_protocol_error") from None
         if not isinstance(data, dict) or not isinstance(data.get("job_id"), str):
             raise DeviceError("device_protocol_error")
@@ -710,7 +699,7 @@ class DeviceBridge:
                 # Retain only a claim for older jobs when the latest receipt is replaced.
                 claim = self.state_dir / (".sent-" + hashlib.sha256(job_id.encode()).hexdigest())
                 try:
-                    claim.touch(mode=0o600, exist_ok=False)
+                    os.close(host_os.create_private(claim))
                 except FileExistsError:
                     return "uncertain", None
                 identity = {"job_id": job_id, "input_digest": digest, "started_at": int(time.time())}
@@ -733,7 +722,7 @@ class DeviceBridge:
                     "device_composer_unavailable", "device_app_not_running", "adb_unicode_input_required")):
                 return "failed", None
             return "uncertain", None
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError, host_os.NotPrivate):
             return "uncertain", None
 
     def close(self) -> None:
