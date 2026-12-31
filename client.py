@@ -1,4 +1,4 @@
-"""Local owner client and MCP server for Birdomation. See python3 client.py -h."""
+"""Local owner client and MCP server for Birdomation."""
 
 import argparse
 import http.client
@@ -6,11 +6,12 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 import uuid
 
+import host_os
 import local_mcp
+import private_state
 import mcp_wire
 import naver_proxy
 import service_results
@@ -24,7 +25,7 @@ KEY = r"[a-zA-Z0-9._:-]{1,96}"
 ACCOUNT = r"[a-z0-9][a-z0-9_-]{0,31}"
 JOB_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 TOOLS = local_mcp.owner_tools(
     MODELS[0], SHORT, models=MODELS, roles=ROLES, max_prompt=MAX_PROMPT,
@@ -61,7 +62,7 @@ def encode(obj):
 
 def owner_config(*, lead=False):
     from api_product import DEFAULT_PORT, read_config
-    home = Path(os.getenv("BIRDOMATION_HOME") or "~/.birdomation").expanduser()
+    home = Path(os.getenv("BIRDOMATION_HOME") or "~/.birdomation").expanduser().absolute()
     port = os.getenv("BIRDOMATION_PORT")
     if port is None:
         try:
@@ -74,18 +75,10 @@ def owner_config(*, lead=False):
     token = os.getenv("BIRDOMATION_LEAD_KEY" if lead else "BIRDOMATION_OWNER_KEY")
     if token is None:
         try:
-            directory = home.lstat()
-            if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
-                    or directory.st_mode & 0o077):
-                raise ClientError("config", "BIRDOMATION_HOME must be a private owner directory.")
-            fd = os.open(home / filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, encoding="ascii") as stream:
-                info = os.fstat(fd)
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                        or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 256):
-                    raise ClientError("config", filename + " must be a private regular file.")
-                token = stream.read(257).strip()
-        except (OSError, ValueError, RuntimeError):
+            private_state.directory(home)
+            raw, _ = host_os.read_private(home / filename, 256)
+            token = raw.decode("ascii").strip()
+        except (OSError, ValueError, RuntimeError, host_os.NotPrivate):
             raise ClientError("config", "Cannot read " + filename + ". Check BIRDOMATION_HOME and start bird2api serve.") from None
     if not re.fullmatch(r"[a-zA-Z0-9_-]{40,128}", token):
         raise ClientError("config", "Missing or invalid " + filename)
@@ -460,7 +453,7 @@ def serve(stdin, stdout, *, lead=False):
             reply = rpc_error(None, -32700, "Message too large")
         else:
             try:
-                reply = session.handle(decode(line))
+                reply = session.handle(decode(line.removeprefix(b"\xef\xbb\xbf")))
             except (ValueError, RecursionError):
                 reply = rpc_error(None, -32700, "Parse error")
         if reply is not None:
@@ -469,6 +462,7 @@ def serve(stdin, stdout, *, lead=False):
 
 
 def main(argv=None):
+    host_os.utf8_streams()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     submit = commands.add_parser("submit", help="Queue one job and return its status.")
@@ -508,7 +502,7 @@ def main(argv=None):
         return 0
     try:
         if command == "submit" and args["prompt"] == "-":
-            args["prompt"] = sys.stdin.buffer.read(MAX_PROMPT + 1).decode("utf-8")
+            args["prompt"] = sys.stdin.buffer.read(MAX_PROMPT + 4).decode("utf-8-sig")
         if command in ("account-pause", "account-resume"):
             result = account_control(args["account"], command.removeprefix("account-"))
         elif command in ("pause", "resume"):
